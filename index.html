@@ -20,7 +20,7 @@ input,button{font:inherit;border-radius:10px;padding:12px;border:1px solid #2851
 <label class="muted">Edge Function slug (exact name in Supabase)</label><input id="slug" value="license-api-">
 <button id="connect">Connect</button><div id="setupmsg" class="muted"></div>
 </section>
-<section id="login" class="panel login hidden"><h1>Admin Login</h1><p class="muted">Sign in using the email registered in Supabase Authentication and allowlisted in license_admins.</p><label class="muted">Email</label><input id="email" type="email"><label class="muted">Password</label><input id="password" type="password"><button id="signin">Sign in</button></section>
+<section id="login" class="panel login hidden"><h1>Admin Login</h1><p class="muted">Sign in using the email registered in Supabase Authentication and allowlisted in license_admins.</p><label class="muted">Email</label><input id="email" type="email"><label class="muted">Password</label><input id="password" type="password"><button id="signin">Sign in</button><div id="loginmsg" class="muted" role="status" aria-live="polite"></div></section>
 <section id="app" class="hidden">
 <div class="row" style="justify-content:space-between"><div><h1>Control Center</h1><div class="muted" id="who"></div></div><button class="secondary" id="refresh" style="width:auto">Refresh</button></div>
 <div class="grid"><div class="stat"><strong id="pendingN">0</strong><span>Pending requests</span></div><div class="stat"><strong id="activeN">0</strong><span>Active licenses</span></div><div class="stat"><strong id="expiredN">0</strong><span>Expired</span></div><div class="stat"><strong id="revokedN">0</strong><span>Revoked</span></div></div>
@@ -33,8 +33,34 @@ const $=id=>document.getElementById(id),say=t=>$("msg").textContent=t;
 function cfg(){return {url:localStorage.getItem("amb_url"),key:localStorage.getItem("amb_pub"),slug:localStorage.getItem("amb_slug")||"license-api-"}}
 function show(which){["setup","login","app"].forEach(x=>$(x).classList.toggle("hidden",x!==which));$("logout").classList.toggle("hidden",which!=="app")}
 $("connect").onclick=async()=>{let u=$("project").value.trim(),k=$("pubkey").value.trim(),s=$("slug").value.trim();if(!u.startsWith("https://")||!k||!s){$("setupmsg").textContent="Enter a valid Project URL, publishable key and exact function slug.";return}localStorage.setItem("amb_url",u);localStorage.setItem("amb_pub",k);localStorage.setItem("amb_slug",s);await init()};
-async function init(){let c=cfg();if(!c.url||!c.key){show("setup");return}projectUrl=c.url;slug=c.slug;sb=window.supabase.createClient(c.url,c.key);let {data}=await sb.auth.getSession();session=data.session;if(session){show("app");$("who").textContent=session.user.email;await load()}else show("login")}
-$("signin").onclick=async()=>{let {data,error}=await sb.auth.signInWithPassword({email:$("email").value.trim(),password:$("password").value});if(error){$("setupmsg").textContent=error.message;show("login");return}session=data.session;show("app");$("who").textContent=session.user.email;await load()};
+async function init(){
+  let c=cfg(); if(!c.url||!c.key){show("setup");return}
+  if(!window.supabase?.createClient){show("login");$("loginmsg").textContent="Supabase library did not load. Check internet connection and refresh.";return}
+  projectUrl=c.url;slug=c.slug;sb=window.supabase.createClient(c.url,c.key);
+  try{let {data,error}=await sb.auth.getSession();if(error)throw error;session=data.session;
+    if(session){show("app");$("who").textContent=session.user.email;await load()}else show("login")
+  }catch(e){show("login");$("loginmsg").textContent="Connection error: "+(e?.message||"Unknown error")}
+}
+$("signin").onclick=async()=>{
+  const btn=$("signin"), msg=$("loginmsg");
+  msg.textContent="";
+  if(!sb){msg.textContent="Supabase is not connected. Please refresh and connect again.";return}
+  const email=$("email").value.trim(), password=$("password").value;
+  if(!email||!password){msg.textContent="Enter your admin email and password.";return}
+  btn.disabled=true; btn.textContent="Signing in...";
+  try{
+    const {data,error}=await sb.auth.signInWithPassword({email,password});
+    if(error) throw error;
+    session=data.session;
+    if(!session) throw new Error("Login returned no session. Please try again.");
+    show("app"); $("who").textContent=session.user.email; msg.textContent="";
+    await load();
+  }catch(e){
+    msg.textContent="Sign in failed: "+(e?.message||"Unknown error");
+  }finally{
+    btn.disabled=false; btn.textContent="Sign in";
+  }
+};
 $("logout").onclick=async()=>{await sb.auth.signOut();session=null;show("login")};
 async function api(action,extra={}){let {data}=await sb.auth.getSession();let token=data.session?.access_token;if(!token)throw Error("Please sign in again");let r=await fetch(`${projectUrl}/functions/v1/${slug}`,{method:"POST",headers:{"Content-Type":"application/json","apikey":cfg().key,"Authorization":`Bearer ${token}`},body:JSON.stringify({action,...extra})});let j=await r.json();if(!r.ok||j.error)throw Error(j.error||`HTTP ${r.status}`);return j}
 async function load(){try{let d=await api("admin_list");requests=d.requests||[];licenses=d.licenses||[];$("pendingN").textContent=requests.filter(x=>x.status==="pending").length;$("activeN").textContent=licenses.filter(x=>x.status==="active"&&new Date(x.expires_at)>new Date()).length;$("expiredN").textContent=licenses.filter(x=>new Date(x.expires_at)<=new Date()).length;$("revokedN").textContent=licenses.filter(x=>x.status==="revoked").length;render()}catch(e){say("Load failed: "+e.message)}}
